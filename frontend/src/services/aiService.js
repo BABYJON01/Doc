@@ -1,5 +1,6 @@
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import Groq from "groq-sdk";
+import { methodologicalQuiz, caseStudies, xrayCases } from "../data/quizQuestions";
 
 // Heavy libraries (mammoth, pdfjsLib, JSZip) are now dynamically imported in extractTextFromFile
 // to reduce the initial bundle size and optimize performance.
@@ -67,21 +68,63 @@ const generateWithGemini = async (prompt) => {
 };
 
 // ── Groq Generation ───────────────────────────────────────────────────────────
+// Groq modellari vaqti-vaqti bilan o'chiriladi, shuning uchun bir nechtasini navbat bilan sinaymiz.
+// Ro'yxat: https://console.groq.com/docs/models
+const GROQ_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.6-27b", "openai/gpt-oss-20b"];
+
+// AI ba'zan JSON atrofiga matn yoki <think> bloklari qo'shadi — faqat JSON qismini ajratib olamiz
+const parseJsonLoose = (text) => {
+    const cleaned = (text || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+    try { return JSON.parse(cleaned); } catch (_) { /* davom etamiz */ }
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) return JSON.parse(cleaned.slice(start, end + 1));
+    throw new Error("AI javobi JSON formatida emas");
+};
+
 const generateWithGroq = async (prompt) => {
     const client = getGroq();
     if (!client) throw new Error("GROQ_NOT_AVAILABLE");
 
-    console.log("🤖 AI: Using Groq (fallback)...");
-    const chat = await client.chat.completions.create({
-        messages: [
-            { role: "system", content: SYSTEM_PROMPT },
-            { role: "user",   content: prompt }
-        ],
-        model: "qwen/qwen3.8-27b",
-        response_format: { type: "json_object" },
-        temperature: 0.6
-    });
-    return JSON.parse(chat.choices[0].message.content);
+    let lastErr = null;
+    for (const model of GROQ_MODELS) {
+        try {
+            console.log(`🤖 AI: Using Groq (${model})...`);
+            const chat = await client.chat.completions.create({
+                messages: [
+                    { role: "system", content: SYSTEM_PROMPT },
+                    { role: "user",   content: prompt }
+                ],
+                model,
+                response_format: { type: "json_object" },
+                temperature: 0.6
+            });
+            return parseJsonLoose(chat.choices[0].message.content);
+        } catch (err) {
+            console.warn(`Groq ${model} ishlamadi:`, err.message);
+            lastErr = err;
+        }
+    }
+    throw lastErr || new Error("Groq javob bermadi");
+};
+
+// ── Natijani tekshirish va bir xil ko'rinishga keltirish ─────────────────────
+// AI "success" ni unutishi yoki testlarni boshqa nom bilan qaytarishi mumkin — bo'sh blok ko'rsatmaslik uchun tekshiramiz.
+const normalizeResult = (raw) => {
+    if (!raw || typeof raw !== "object") throw new Error("AI bo'sh javob qaytardi");
+    if (raw.success === false) return raw; // matn tibbiyotga oid emas
+    const tests = (raw.tests || raw.quizzes || raw.questions || [])
+        .filter(t => t && t.question && Array.isArray(t.options) && t.options.length >= 2)
+        .map(t => ({ ...t, answer: Number.isInteger(t.answer) ? t.answer : Math.max(0, t.options.indexOf(t.answer)) }));
+    if (tests.length === 0) throw new Error("AI javobida test savollari yo'q");
+    return {
+        ...raw,
+        success: true,
+        tests,
+        cases: Array.isArray(raw.cases) ? raw.cases : [],
+        xrays: Array.isArray(raw.xrays) ? raw.xrays : [],
+        practical: raw.practical && Array.isArray(raw.practical.steps) ? raw.practical : null
+    };
 };
 
 // ── Rate-limit / quota error detector ────────────────────────────────────────
@@ -106,7 +149,7 @@ export const generateMedicalContent = async (inputData, isTopic = false) => {
     // 1️⃣ Try Gemini
     try {
         const result = await generateWithGemini(prompt);
-        return result;
+        return normalizeResult(result);
     } catch (geminiErr) {
         if (geminiErr.message === "GEMINI_NOT_AVAILABLE") {
             console.info("Gemini key yo'q → to'g'ri Groq'ga o'tkazilmoqda.");
@@ -121,7 +164,7 @@ export const generateMedicalContent = async (inputData, isTopic = false) => {
     // 2️⃣ Fallback: Groq
     try {
         const result = await generateWithGroq(prompt);
-        return result;
+        return normalizeResult(result);
     } catch (groqErr) {
         console.error("Groq xatosi:", groqErr.message);
         if (groqErr.message === "GROQ_NOT_AVAILABLE") {
@@ -133,6 +176,23 @@ export const generateMedicalContent = async (inputData, isTopic = false) => {
         throw new Error("AI tahlilida xatolik yuz berdi: " + groqErr.message);
     }
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  PUBLIC: AI ishlamaganda ishlatiladigan tayyor baza (data/quizQuestions.js)
+// ─────────────────────────────────────────────────────────────────────────────
+export const buildLocalExam = () => ({
+    success: true,
+    source: "local",
+    tests: methodologicalQuiz.map(q => ({
+        question: q.question,
+        options: q.options,
+        answer: Math.max(0, q.options.indexOf(q.correctAnswer)),
+        explanation: q.explanation || `To'g'ri javob: ${q.correctAnswer}`
+    })),
+    cases: caseStudies.map(c => ({ ...c })),
+    xrays: xrayCases.map(x => ({ ...x, answer: Math.max(0, x.options.indexOf(x.correctAnswer)) })),
+    practical: null
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  PUBLIC: File text extraction  (unchanged)
@@ -335,14 +395,14 @@ export const chatWithAI = async (message, history = []) => {
                 "Content-Type": "application/json"
             },
             body: JSON.stringify({
-                model: "qwen/qwen3.8-27b",
+                model: GROQ_MODELS[0],
                 messages: messages,
                 temperature: 0.7
             })
         });
         const groqData = await groqRes.json();
         if (groqData.choices && groqData.choices.length > 0) {
-            return { success: true, text: groqData.choices[0].message.content, source: "Groq Llama-3" };
+            return { success: true, text: groqData.choices[0].message.content, source: "Groq" };
         }
         throw new Error(groqData.error?.message || JSON.stringify(groqData));
     } catch (e) {

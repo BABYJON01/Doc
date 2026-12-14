@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { extractTextFromFile, generateMedicalContent } from '../services/aiService';
+import { extractTextFromFile, generateMedicalContent, buildLocalExam } from '../services/aiService';
 import LiveRoom from './LiveRoom';
 import { useApp } from '../context/AppContext';
 import DashboardLayout from '../components/DashboardLayout';
@@ -200,6 +200,15 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
       }
   };
 
+  // AI ishlamay qolsa — tayyor bazadagi savollarni ochib berish
+  const handleUseLocalExam = () => {
+      setErrorMsg("");
+      setCurrentTopic({ ru: 'Готовая база', uz: 'Tayyor baza', en: 'Ready database' }[lang] || 'Tayyor baza');
+      setGeneratedData(buildLocalExam());
+      setIsUploading(true);
+      setProgress(100);
+  };
+
   const handleUpload = async (e) => {
     if (e.target.files && e.target.files.length > 0) {
       const file = e.target.files[0];
@@ -247,7 +256,7 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
           if (dataToSave.xrays) {
               dataToSave.xrays = dataToSave.xrays.map((x, idx) => ({
                   ...x,
-                  image: xrayImages[idx] || null
+                  image: xrayImages[idx] || (x.image && !x.image.includes('placeholder') ? x.image : null)
               }));
           }
 
@@ -311,7 +320,7 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
           setPublishedLink(link);
       } catch (err) {
           console.error("Publish local base error:", err);
-          alert({ ru: 'Ошибка загрузки базы!', uz: 'Bazani yuklashda xatolik!', en: 'Error loading the database!' }[lang]);
+          alert(({ ru: 'Ошибка загрузки базы: ', uz: 'Bazani yuklashda xatolik: ', en: 'Error loading the database: ' }[lang] || 'Bazani yuklashda xatolik: ') + (err.message || ''));
       } finally {
           setIsPublishing(false);
       }
@@ -378,7 +387,7 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
           setNihFetchResult({ count: localXrays.length, link });
       } catch (err) {
           console.error("Auto Fetch NIH Error:", err);
-          alert({ ru: 'Ошибка загрузки базы NIH!', uz: 'NIH bazasini yuklashda xatolik!', en: 'Error loading NIH database!' }[lang]);
+          alert(({ ru: 'Ошибка загрузки базы NIH: ', uz: 'NIH bazasini yuklashda xatolik: ', en: 'Error loading NIH database: ' }[lang] || 'NIH bazasini yuklashda xatolik: ') + (err.message || ''));
       } finally {
           setIsAutoFetchingNIH(false);
       }
@@ -547,6 +556,23 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                                 </button>
                             ))}
                         </div>
+                        {errorMsg && (
+                            <div className="mt-4 p-4 bg-rose-500/10 border border-rose-500/40 rounded-2xl text-sm">
+                                <p className="text-rose-300 font-bold flex items-start gap-2 mb-1">
+                                    <i className="fa-solid fa-triangle-exclamation mt-0.5"></i>
+                                    {{ ru: 'ИИ не смог создать экзамен', uz: 'AI imtihon yarata olmadi', en: 'AI could not create the exam' }[lang] || 'AI imtihon yarata olmadi'}
+                                </p>
+                                <p className="text-rose-200/80 text-xs mb-3 ml-6">{errorMsg}</p>
+                                <div className="flex flex-wrap gap-2 ml-6">
+                                    <button onClick={() => currentTopic && handleGenerateFromTopic(currentTopic)} className="px-3 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs text-white font-bold">
+                                        <i className="fa-solid fa-rotate-right mr-1"></i>{{ ru: 'Повторить', uz: 'Qayta urinish', en: 'Retry' }[lang] || 'Qayta urinish'}
+                                    </button>
+                                    <button onClick={handleUseLocalExam} className="px-3 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-xs text-white font-bold">
+                                        <i className="fa-solid fa-database mr-1"></i>{{ ru: 'Использовать готовую базу', uz: 'Tayyor bazadan foydalanish', en: 'Use ready database' }[lang] || 'Tayyor bazadan foydalanish'}
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
 
@@ -573,11 +599,6 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                             {t.tcSectionUploadDesc}
                         </div>
 
-                        {errorMsg && (
-                            <div className="mt-4 p-4 bg-rose-500/20 border border-rose-500 rounded-lg text-rose-400 text-sm text-center w-full shadow-inner">
-                                <i className="fa-solid fa-triangle-exclamation mr-2"></i> {errorMsg}
-                            </div>
-                        )}
                     </div>
                 )}
 
@@ -626,14 +647,15 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                 {progress === 100 && generatedData && (
                     <div className="bg-slate-900 rounded-xl p-6 border-2 border-emerald-500 mt-4 max-h-[600px] overflow-y-auto custom-scrollbar">
                         <h4 className="text-emerald-400 font-black mb-4 text-xl border-b border-slate-700 pb-4">
-                           ✅ { { ru: '15/2/2/1 Экзаменационный Блок Готов!', uz: '15/2/2/1 Imtihon Bloki Tayyor!', en: '15/2/2/1 Exam Block Ready!' }[lang] || '15/2/2/1 Imtihon Bloki Tayyor!' }
+                           ✅ { { ru: 'Экзаменационный блок готов!', uz: 'Imtihon bloki tayyor!', en: 'Exam block ready!' }[lang] || 'Imtihon bloki tayyor!' }
+                           {generatedData.source === 'local' && <span className="block text-xs text-amber-400 font-bold mt-1">{{ ru: 'AI не работал — показаны вопросы из готовой базы.', uz: "AI ishlamadi — tayyor bazadagi savollar ko'rsatilmoqda.", en: 'AI unavailable — showing questions from the ready database.' }[lang]}</span>}
                         </h4>
                         
                         <div className="space-y-8">
                             {/* TESTS */}
-                            {generatedData.tests && (
+                            {generatedData.tests?.length > 0 && (
                                 <div>
-                                     <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-blue-600 text-xs px-2 py-1 rounded mr-2">15 ta</span> { { ru: 'Теоретические Тесты', uz: 'Nazariy Testlar', en: 'Theoretical Tests' }[lang] || 'Nazariy Testlar' }</h5>
+                                     <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-blue-600 text-xs px-2 py-1 rounded mr-2">{generatedData.tests.length} ta</span> { { ru: 'Теоретические Тесты', uz: 'Nazariy Testlar', en: 'Theoretical Tests' }[lang] || 'Nazariy Testlar' }</h5>
                                     <div className="space-y-3">
                                         {generatedData.tests.map((quiz, idx) => (
                                             <div key={idx} className="bg-slate-800 p-4 rounded-lg border border-slate-700">
@@ -652,9 +674,9 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                             )}
 
                             {/* CASES */}
-                            {generatedData.cases && (
+                            {generatedData.cases?.length > 0 && (
                                 <div>
-                                     <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-rose-600 text-xs px-2 py-1 rounded mr-2">2 ta</span> { { ru: 'Ситуационные Задачи', uz: 'Vaziyatli Masalalar', en: 'Case Studies' }[lang] || 'Vaziyatli Masalalar' }</h5>
+                                     <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-rose-600 text-xs px-2 py-1 rounded mr-2">{generatedData.cases.length} ta</span> { { ru: 'Ситуационные Задачи', uz: 'Vaziyatli Masalalar', en: 'Case Studies' }[lang] || 'Vaziyatli Masalalar' }</h5>
                                     <div className="space-y-3">
                                         {generatedData.cases.map((c, idx) => (
                                             <div key={idx} className="bg-slate-800 p-4 rounded-lg border-l-4 border-l-rose-500">
@@ -669,17 +691,17 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                             )}
 
                             {/* X-RAYS */}
-                            {generatedData.xrays && (
+                            {generatedData.xrays?.length > 0 && (
                                 <div>
-                                     <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-violet-600 text-xs px-2 py-1 rounded mr-2">2 ta</span> { { ru: 'Рентгенограмма', uz: 'Rentgenogramma', en: 'X-ray' }[lang] || 'Rentgenogramma' }</h5>
+                                     <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-violet-600 text-xs px-2 py-1 rounded mr-2">{generatedData.xrays.length} ta</span> { { ru: 'Рентгенограмма', uz: 'Rentgenogramma', en: 'X-ray' }[lang] || 'Rentgenogramma' }</h5>
                                     <div className="grid grid-cols-1 gap-3">
                                         {generatedData.xrays.map((x, idx) => (
                                             <div key={idx} className="bg-slate-800 p-4 rounded-lg border border-slate-700 flex flex-col sm:flex-row gap-4">
                                                 <div className="flex gap-2 shrink-0">
                                                     <div className="w-16 h-16 bg-slate-700 rounded shrink-0 border border-dashed border-slate-500 overflow-hidden relative group cursor-pointer hover:border-violet-500 transition-colors">
                                                         <input type="file" accept="image/*" className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10" onChange={(e) => handleXrayImageUpload(idx, e)} />
-                                                        {xrayImages[idx] ? (
-                                                            <img src={xrayImages[idx]} alt="xray" className="w-full h-full object-cover" />
+                                                        {(xrayImages[idx] || (x.image && !x.image.includes('placeholder') && x.image)) ? (
+                                                            <img src={xrayImages[idx] || x.image} alt="xray" className="w-full h-full object-cover" />
                                                         ) : (
                                                             <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 text-[10px] text-center p-1 group-hover:text-violet-400">
                                                                 <i className="fa-solid fa-cloud-arrow-up text-base block mb-1"></i>
@@ -708,7 +730,7 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                             )}
 
                             {/* PRACTICAL */}
-                            {generatedData.practical && (
+                            {generatedData.practical?.steps?.length > 0 && (
                                 <div>
                                      <h5 className="text-lg font-bold text-white mb-3 flex items-center"><span className="bg-amber-600 text-xs px-2 py-1 rounded mr-2">1 ta</span> { { ru: 'Практика', uz: 'Amaliyot', en: 'Practice' }[lang] || 'Amaliyot' }</h5>
                                     <div className="bg-slate-800 p-4 rounded-lg border border-slate-700">
@@ -738,6 +760,15 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                 <p className="text-slate-400 text-xs mb-4">
                     { { ru: 'Выберите несколько файлов .docx или .pdf одновременно. ИИ автоматически создаст экзамен из каждого.', uz: 'Bir vaqtda bir necha .docx yoki .pdf fayl tanlang. Har biridan AI avtomatik exam yaratadi.', en: 'Select multiple .docx or .pdf files at once. AI will automatically create an exam from each.' }[lang] || 'Bir vaqtda bir necha .docx yoki .pdf fayl tanlang. Har biridan AI avtomatik exam yaratadi.' }
                 </p>
+
+                <details className="mb-4 text-xs text-slate-400 group">
+                    <summary className="cursor-pointer select-none text-blue-300/80 hover:text-blue-300 font-bold list-none flex items-center gap-1">
+                        <i className="fa-regular fa-circle-question"></i> {{ ru: 'Как это работает?', uz: 'Qanday ishlaydi?', en: 'How does it work?' }[lang] || 'Qanday ishlaydi?'}
+                    </summary>
+                    <ol className="mt-2 ml-4 list-decimal space-y-1 leading-relaxed">
+                        {({ ru: ['Нажмите кнопку и выберите файлы .docx, .pdf или .pptx (можно несколько).', 'ИИ читает текст каждого файла и составляет тесты, ситуационные задачи и вопросы по рентгену (~20–60 сек на файл).', 'Для каждого файла появится ссылка — отправьте её студентам.', 'Если файл не медицинский или это скан без текста, появится ошибка.'], uz: ['Tugmani bosing va kompyuterdan .docx, .pdf yoki .pptx fayllarni tanlang (bir nechtasini birga tanlash mumkin).', "Har bir fayl matni o'qiladi, AI undan test, vaziyatli masala va rentgen savollarini tuzadi (har fayl ~20–60 soniya).", "Tayyor bo'lgach, har bir fayl uchun alohida havola chiqadi — uni nusxalab talabalarga yuboring.", "Fayl tibbiyotga oid bo'lmasa yoki skanerlangan rasm-PDF bo'lsa (matnsiz), xato ko'rsatiladi."], en: ['Click the button and pick .docx, .pdf or .pptx files (several at once is fine).', 'AI reads each file and builds tests, case studies and x-ray questions (~20–60 s per file).', 'Each file gets its own link — copy it and send it to students.', 'Non-medical files or scanned PDFs without text will show an error.'] }[lang] || ['Tugmani bosing va kompyuterdan .docx, .pdf yoki .pptx fayllarni tanlang (bir nechtasini birga tanlash mumkin).', "Har bir fayl matni o'qiladi, AI undan test, vaziyatli masala va rentgen savollarini tuzadi (har fayl ~20–60 soniya).", "Tayyor bo'lgach, har bir fayl uchun alohida havola chiqadi — uni nusxalab talabalarga yuboring.", "Fayl tibbiyotga oid bo'lmasa yoki skanerlangan rasm-PDF bo'lsa (matnsiz), xato ko'rsatiladi."]).map((line, i) => <li key={i}>{line}</li>)}
+                    </ol>
+                </details>
 
                 <label className={`w-full py-3 flex items-center justify-center gap-2 font-black text-sm rounded-xl transition-all cursor-pointer border-2 border-dashed ${isUploadingMultiDoc ? 'border-slate-600 text-slate-500 cursor-not-allowed' : 'border-blue-600 text-blue-400 hover:bg-blue-500/10'}`}>
                     {isUploadingMultiDoc ? (
@@ -798,6 +829,15 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                 <p className="text-slate-400 text-xs mb-4">
                     { { ru: `Загрузить готовую базу из ${methodologicalQuiz.length} теор. тестов, ${xrayCases.length} рентгенов и ${caseStudies.length} сит. задач на платформу одним кликом и получить ссылку для студентов.`, uz: `${methodologicalQuiz.length} ta nazariy test, ${xrayCases.length} ta rentgen va ${caseStudies.length} ta vaziyatli masaladan iborat tayyor bazani bir tugma bilan platformaga yuklab, talabalar uchun havola olish.`, en: `Upload a ready database of ${methodologicalQuiz.length} theoretical tests, ${xrayCases.length} x-rays, and ${caseStudies.length} case studies to the platform with one click and get a link for students.` }[lang] || `${methodologicalQuiz.length} ta nazariy test, ${xrayCases.length} ta rentgen va ${caseStudies.length} ta vaziyatli masaladan iborat tayyor bazani bir tugma bilan platformaga yuklab, talabalar uchun havola olish.` }
                 </p>
+
+                <details className="mb-4 text-xs text-slate-400 group">
+                    <summary className="cursor-pointer select-none text-indigo-300/80 hover:text-indigo-300 font-bold list-none flex items-center gap-1">
+                        <i className="fa-regular fa-circle-question"></i> {{ ru: 'Как это работает?', uz: 'Qanday ishlaydi?', en: 'How does it work?' }[lang] || 'Qanday ishlaydi?'}
+                    </summary>
+                    <ol className="mt-2 ml-4 list-decimal space-y-1 leading-relaxed">
+                        {({ ru: ['Эти вопросы хранятся в самой платформе (ИИ не нужен).', 'Нажмите кнопку — они сохранятся как один экзамен.', 'Скопируйте появившуюся ссылку и отправьте студентам.'], uz: ["Bu savollar platformaning o'zida saqlangan (AI kerak emas).", 'Tugmani bosing — ular bitta imtihon qilib platformaga saqlanadi.', "Paydo bo'lgan havolani nusxalab talabalarga yuboring; ular shu havola orqali test topshiradi."], en: ['These questions are stored in the platform itself (no AI needed).', 'Click the button — they are saved as one exam.', 'Copy the link that appears and send it to students.'] }[lang] || ["Bu savollar platformaning o'zida saqlangan (AI kerak emas).", 'Tugmani bosing — ular bitta imtihon qilib platformaga saqlanadi.', "Paydo bo'lgan havolani nusxalab talabalarga yuboring; ular shu havola orqali test topshiradi."]).map((line, i) => <li key={i}>{line}</li>)}
+                    </ol>
+                </details>
                 <button
                     onClick={handlePublishLocalBase}
                     disabled={isPublishing}
@@ -849,6 +889,15 @@ const TeacherDashboard = ({ onNavigate, user, onLogout }) => {
                 <p className="text-slate-400 text-xs mb-4 ml-11">
                     { { ru: 'Автоматически собрать 25 реальных ортопедических рентгенов из открытой базы NIH и превратить их в тесты.', uz: 'AQSh Tibbiyot Milliy Kutubxonasidan (NIH) avtomatik ravishda tayyor ortopedik rentgenlarni tortib olish va testlarga aylantirish.', en: 'Automatically fetch 25 real orthopedic x-rays from the NIH open database and convert them into tests.' }[lang] || 'AQSh Tibbiyot Milliy Kutubxonasidan (NIH) avtomatik ravishda tayyor ortopedik rentgenlarni tortib olish va testlarga aylantirish.' }
                 </p>
+
+                <details className="mb-4 text-xs text-slate-400 group">
+                    <summary className="cursor-pointer select-none text-violet-300/80 hover:text-violet-300 font-bold list-none flex items-center gap-1">
+                        <i className="fa-regular fa-circle-question"></i> {{ ru: 'Как это работает?', uz: 'Qanday ishlaydi?', en: 'How does it work?' }[lang] || 'Qanday ishlaydi?'}
+                    </summary>
+                    <ol className="mt-2 ml-4 list-decimal space-y-1 leading-relaxed">
+                        {({ ru: ['Кнопка загружает до 25 реальных ортопедических рентгенов из открытой базы NIH Open-i (США).', 'Из каждого снимка составляется вопрос «какая патология?», всё сохраняется как один экзамен.', 'Отправьте ссылку студентам. Вопросы создаются автоматически — проверьте их перед отправкой.', 'Нужен интернет и работающий сайт NIH; при ошибке будет показана причина.'], uz: ['Tugma bosilganda AQSh NIH Open-i ochiq bazasidan 25 tagacha haqiqiy ortopedik rentgen tasviri olinadi.', 'Har bir tasvirdan "qanday patologiya?" savoli tuziladi va bitta imtihon qilib saqlanadi.', 'Havolani talabalarga yuboring. Eslatma: savollar avtomatik tuziladi, yuborishdan oldin tekshirib chiqing.', "Buning uchun internet va NIH sayti ishlashi kerak; ishlamasa xato sababi ko'rsatiladi."], en: ['The button fetches up to 25 real orthopedic x-rays from the US NIH Open-i open database.', "Each image becomes a 'which pathology?' question, saved as one exam.", 'Send the link to students. Questions are auto-generated — review them before sending.', 'Requires internet and a working NIH site; the reason is shown if it fails.'] }[lang] || ['Tugma bosilganda AQSh NIH Open-i ochiq bazasidan 25 tagacha haqiqiy ortopedik rentgen tasviri olinadi.', 'Har bir tasvirdan "qanday patologiya?" savoli tuziladi va bitta imtihon qilib saqlanadi.', 'Havolani talabalarga yuboring. Eslatma: savollar avtomatik tuziladi, yuborishdan oldin tekshirib chiqing.', "Buning uchun internet va NIH sayti ishlashi kerak; ishlamasa xato sababi ko'rsatiladi."]).map((line, i) => <li key={i}>{line}</li>)}
+                    </ol>
+                </details>
                 <button
                     onClick={handleAutoFetchNIH}
                     disabled={isAutoFetchingNIH}

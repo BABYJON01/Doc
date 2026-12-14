@@ -1,43 +1,23 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import DashboardLayout from '../components/DashboardLayout';
-
-const lecturesUz = [
-    { id: 1, title: "Tayanch-harakat apparati sinishlari, Transport immobilizatsiya, Gips texnikasi", videoId: "EuCYMa1JwHw" },
-    { id: 2, title: "Ko'krak qafasi va yelka kamari shikastlanishlari. Yelka suyagi chiqishlari", videoId: "9mtKZlf6O9k" },
-    { id: 3, title: "Chanoq va umurtqa pog‘onasi shikastlanishlari. Shkolnikov anesteziyasi", videoId: "ERUvPf2I3Jo" },
-    { id: 4, title: "Politravma va shok bilan kechuvchi jarohatlar. Reanimatsion yordam", videoId: "asG7joCxBG8" },
-    { id: 5, title: "Suyak va bo'g'im yiringli xastaliklari (Osteomiyelit)", videoId: "x4AEKDCGHpA" },
-    { id: 6, title: "Kuyish kasalligi va sovuq urishi. Klinik yordam tamoyillari", videoId: "D1O9z6WJ1iQ" },
-    { id: 7, title: "Bosh miya yopiq va ochiq jarohatlari", videoId: "Loc2KPwul9U" },
-    { id: 8, title: "Qon ketish turlari va qon to'xtatish (Jgut qo'yish) usullari", videoId: "EmmSJxAWVKM" }
-];
-
-const lecturesRu = [
-    { id: 1, title: "Переломы опорно-двигательного аппарата, иммобилизация, гипсовая техника", videoId: "EuCYMa1JwHw" },
-    { id: 2, title: "Травмы грудной клетки. Вывихи плеча", videoId: "9mtKZlf6O9k" },
-    { id: 3, title: "Травмы таза и позвоночника. Анестезия по Школьникову", videoId: "ERUvPf2I3Jo" },
-    { id: 4, title: "Политравма и травмы с шоком. Реанимация", videoId: "asG7joCxBG8" },
-    { id: 5, title: "Гнойные заболевания костей и суставов (Остеомиелит)", videoId: "0NvjPSST83I" },
-    { id: 6, title: "Ожоговая болезнь и обморожение. Клиническая помощь", videoId: "D1O9z6WJ1iQ" },
-    { id: 7, title: "Закрытые и открытые травмы головного мозга", videoId: "Loc2KPwul9U" },
-    { id: 8, title: "Виды кровотечений и методы остановки (наложение жгута)", videoId: "EmmSJxAWVKM" }
-];
+import { LECTURE_TOPICS, topicTitle, loadLectures, effectiveVideoId, materialIcon } from '../data/lectures';
 
 const StudentLectures = ({ user, onLogout }) => {
     const { lang, theme } = useApp();
     const [selectedVideo, setSelectedVideo] = useState(null);
-    const lecturesEn = [
-        { id: 1, title: "Musculoskeletal fractures, transport immobilization, plaster technique", videoId: "EuCYMa1JwHw" },
-        { id: 2, title: "Chest and shoulder girdle injuries. Shoulder dislocations", videoId: "9mtKZlf6O9k" },
-        { id: 3, title: "Pelvic and spinal injuries. Shkolnikov anesthesia", videoId: "ERUvPf2I3Jo" },
-        { id: 4, title: "Polytrauma and shock injuries. Resuscitation", videoId: "asG7joCxBG8" },
-        { id: 5, title: "Purulent diseases of bones and joints (Osteomyelitis)", videoId: "x4AEKDCGHpA" },
-        { id: 6, title: "Burn disease and frostbite. Principles of clinical care", videoId: "D1O9z6WJ1iQ" },
-        { id: 7, title: "Closed and open brain injuries", videoId: "Loc2KPwul9U" },
-        { id: 8, title: "Types of bleeding and methods of stopping (tourniquet application)", videoId: "EmmSJxAWVKM" }
-    ];
-    const topics = { ru: lecturesRu, uz: lecturesUz, en: lecturesEn }[lang] || lecturesUz;
+    const [saved, setSaved] = useState({});
+    useEffect(() => {
+        loadLectures().then(setSaved).catch(err => console.error('Lectures load error:', err));
+    }, []);
+    const topics = LECTURE_TOPICS.map(t => ({
+        id: t.id,
+        title: topicTitle(t, lang),
+        videoId: effectiveVideoId(t, saved[t.id]),
+        notes: saved[t.id]?.notes || '',
+        materials: saved[t.id]?.materials || [],
+    }));
     // Always use dark styles for student dashboard because the background image is dark
     const isDark = true;
 
@@ -96,6 +76,7 @@ const StudentLectures = ({ user, onLogout }) => {
                                 </h3>
                                 <p className="text-xs text-slate-500 mt-2 flex items-center gap-2">
                                     <i className="fa-solid fa-tv"></i> { { ru: 'Видеоурок', uz: 'Video darslik', en: 'Video lesson' }[lang] || 'Video darslik' }
+                                    {topic.materials.length > 0 && <span className="ml-2 text-blue-400"><i className="fa-solid fa-paperclip mr-1"></i>{topic.materials.length}</span>}
                                 </p>
                             </div>
                         </div>
@@ -104,7 +85,7 @@ const StudentLectures = ({ user, onLogout }) => {
             </div>
 
             {/* Video Player Modal */}
-            {selectedVideo && (
+            {selectedVideo && createPortal(
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-[fadeIn_0.2s_ease-out]">
                     <div className="w-full max-w-5xl flex flex-col items-end">
                         <button 
@@ -128,12 +109,29 @@ const StudentLectures = ({ user, onLogout }) => {
                         </div>
                         <div className="w-full mt-4 bg-slate-900 p-5 rounded-2xl border border-slate-800 text-white">
                             <h2 className="text-xl font-bold">{selectedVideo.title}</h2>
-                            <p className="text-sm text-slate-400 mt-2">
-                                { { ru: 'Свяжитесь с преподавателем для изменений. (Сейчас везде стоит стандартное медицинское видео)', uz: "O'zgartirish uchun o'qituvchi bilan bog'laning. (Hozircha barcha mavzularga namuna sifatida standart tibbiyot videosi qo'yilgan).", en: 'Contact the teacher for changes. (Currently, a standard medical video is set as an example for all topics).' }[lang] || "O'zgartirish uchun o'qituvchi bilan bog'laning. (Hozircha barcha mavzularga namuna sifatida standart tibbiyot videosi qo'yilgan)." }
-                            </p>
+                            {selectedVideo.notes && (
+                                <p className="text-sm text-slate-300 mt-3 whitespace-pre-line">{selectedVideo.notes}</p>
+                            )}
+                            {selectedVideo.materials.length > 0 && (
+                                <div className="mt-4">
+                                    <p className="text-xs text-slate-400 font-bold uppercase tracking-widest mb-2">{ { ru: 'Материалы', uz: 'Materiallar', en: 'Materials' }[lang] || 'Materiallar' }</p>
+                                    <ul className="space-y-2">
+                                        {selectedVideo.materials.map((m, i) => (
+                                            <li key={i}>
+                                                <a href={m.url} target="_blank" rel="noreferrer" className="flex items-center gap-3 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-200">
+                                                    <i className={`fa-solid ${materialIcon(m.url)}`}></i>
+                                                    <span className="flex-1 truncate">{m.title}</span>
+                                                    <i className="fa-solid fa-arrow-up-right-from-square text-slate-500 text-xs"></i>
+                                                </a>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </DashboardLayout>
     );
