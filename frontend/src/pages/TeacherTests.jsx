@@ -1,284 +1,15 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useApp } from '../context/AppContext';
 import DashboardLayout from '../components/DashboardLayout';
 import { db } from '../firebase';
-import { collection, addDoc, serverTimestamp, query, where, getDocs, deleteDoc, doc, updateDoc, orderBy } from 'firebase/firestore';
+import { collection, addDoc, serverTimestamp, query, where, getDocs, deleteDoc, doc, updateDoc, orderBy, setDoc, getDocFromServer } from 'firebase/firestore';
 import { extractTextFromFile } from '../services/aiService';
-import { Document, Packer, Paragraph, TextRun } from 'docx';
-import { saveAs } from 'file-saver';
+import { parseTestText } from '../utils/testParser';
 
-const parseDocumentTests = (text) => {
-    const tests = [];
-    
-    // 1. Aggressively break options stuck together (PDF-to-Word artifacts like "deficiency:A. Hyper" or "flexionB. Knee")
-    // Looks for: (lowercase/number/punctuation) + (optional space) + (A-E or 1-9 marker) + (optional space) + (Uppercase or Number)
-    let processedText = text.replace(/([a-zа-я0-9\?\!\%\:\;\,\.\>\]\)])\s*([A-Ea-eА-Еа-еСс]\s*[\.\)]\s*[A-ZА-Я0-9])/g, '$1\n$2');
-    processedText = processedText.replace(/([a-zа-я0-9\?\!\%\:\;\,\.\>\]\)])\s*([1-9]\s*[\.\)]\s*[A-ZА-Я0-9])/g, '$1\n$2');
-    
-    // 2. Also keep the whitespace-based breaker for options separated by tabs or 2+ spaces
-    processedText = processedText.replace(/(?:\t|\s{2,})([a-zA-Zа-яА-Я\d]\s*[\.\)\-\:\/\]]\s)/g, '\n$1');
-    
-    const lines = processedText.split('\n').map(l => l.trim());
-    
-    let ct = { question: "", options: [], correctAnswerIndex: -1, complexAnswerStr: null, inlineCorrectNumbers: [], allInlineNumbers: [] };
-    let pushed = false;
-    let lastQuestionNumber = 0;
-    
-    const flushTest = () => {
-        if (ct.options.length < 2 && ct.allInlineNumbers.length < 2 && !ct.complexAnswerStr) {
-            // Reconstruct all text in case one option was accidentally matched
-            let allText = ct.question;
-            for (let opt of ct.options) allText += "\n" + opt;
-            
-            const qLines = allText.split('\n');
-            if (qLines.length > 1) {
-                const hasStar = qLines.some(l => l.trim().endsWith('*') || l.trim().startsWith('*'));
-                if (hasStar) {
-                    ct.question = qLines[0];
-                    ct.options = [];
-                    ct.correctAnswerIndex = -1;
-                    
-                    let correctIndices = [];
-                    for (let k = 1; k < qLines.length; k++) {
-                        let optText = qLines[k].trim();
-                        if (!optText) continue;
-                        
-                        // Clean accidental markers if they exist
-                        optText = optText.replace(/^([A-Ea-eА-Еа-еСс]|\d+)\s*[\.\)\-\:\/\]]\s*/, '');
-                        
-                        let isCorrect = false;
-                        if (optText.endsWith('*')) {
-                            isCorrect = true;
-                            optText = optText.slice(0, -1).trim();
-                        } else if (optText.startsWith('*')) {
-                            isCorrect = true;
-                            optText = optText.slice(1).trim();
-                        }
-                        
-                        ct.options.push(optText);
-                        if (isCorrect) {
-                            correctIndices.push(ct.options.length - 1);
-                            ct.correctAnswerIndex = ct.options.length - 1;
-                        }
-                    }
-                    
-                    if (correctIndices.length > 1) {
-                        ct.question += '\n\n' + ct.options.map((opt, idx) => `${idx + 1}) ${opt}`).join('\n');
-                        ct.allInlineNumbers = [];
-                        ct.inlineCorrectNumbers = [];
-                        for (let idx = 0; idx < ct.options.length; idx++) {
-                            ct.allInlineNumbers.push((idx + 1).toString());
-                        }
-                        for (let idx of correctIndices) {
-                            ct.inlineCorrectNumbers.push((idx + 1).toString());
-                        }
-                        ct.options = [];
-                    }
-                }
-            }
-        }
-        
-        if (ct.inlineCorrectNumbers.length > 0) {
-            const uniqueCorrectNumbers = [...new Set(ct.inlineCorrectNumbers)].sort((a,b) => parseInt(a)-parseInt(b));
-            const correctCombo = uniqueCorrectNumbers.join(", ");
-            const distractors = new Set();
-            distractors.add(correctCombo);
-            let attempts = 0;
-            while(distractors.size < 4 && attempts < 100) {
-                const shuffledNumbers = [...new Set(ct.allInlineNumbers)].sort(() => 0.5 - Math.random());
-                const randomCombo = shuffledNumbers.slice(0, uniqueCorrectNumbers.length).sort((a,b) => parseInt(a)-parseInt(b)).join(", ");
-                distractors.add(randomCombo);
-                attempts++;
-            }
-            while(distractors.size < 4) { distractors.add(correctCombo + " (" + distractors.size + ")"); }
-            const optionsArray = Array.from(distractors).sort(() => 0.5 - Math.random());
-            tests.push({ question: ct.question, options: optionsArray, answer: optionsArray.indexOf(correctCombo), topic: "Tayyor Test Baza" });
-            pushed = true;
-        } else if (ct.complexAnswerStr) {
-            const distractors = new Set();
-            distractors.add(ct.complexAnswerStr);
-            let attempts = 0;
-            while(distractors.size < 4 && attempts < 100) {
-                let shuf = ct.complexAnswerStr;
-                if (ct.complexAnswerStr.match(/\d+[а-яa-z]/i)) {
-                    const letters = ct.complexAnswerStr.match(/[а-яa-z]/gi) || [];
-                    if (letters.length > 1) {
-                        const shuffledLetters = [...letters].sort(() => 0.5 - Math.random());
-                        let j = 0;
-                        shuf = ct.complexAnswerStr.replace(/[а-яa-z]/gi, () => shuffledLetters[j++]);
-                    }
-                } else {
-                    const digits = ct.complexAnswerStr.match(/\d/g) || [];
-                    if (digits.length > 1) {
-                        const shuffledDigits = [...digits].sort(() => 0.5 - Math.random());
-                        let j = 0;
-                        shuf = ct.complexAnswerStr.replace(/\d/g, () => shuffledDigits[j++]);
-                    }
-                }
-                if (shuf !== ct.complexAnswerStr) distractors.add(shuf);
-                attempts++;
-            }
-            while(distractors.size < 4) { distractors.add(ct.complexAnswerStr + " (" + distractors.size + ")"); }
-            const optionsArray = Array.from(distractors).sort(() => 0.5 - Math.random());
-            tests.push({ question: ct.question, options: optionsArray, answer: optionsArray.indexOf(ct.complexAnswerStr), topic: "Tayyor Test Baza" });
-            pushed = true;
-        } else if (ct.options.length >= 2) {
-            if (ct.correctAnswerIndex === -1) ct.correctAnswerIndex = 0;
-            const correctOptionText = ct.options[ct.correctAnswerIndex];
-            const shuffledOptions = [...ct.options].sort(() => 0.5 - Math.random());
-            tests.push({ question: ct.question, options: shuffledOptions, answer: shuffledOptions.indexOf(correctOptionText), topic: "Tayyor Test Baza" });
-            pushed = true;
-        }
-        
-        if (pushed) {
-            ct = { question: "", options: [], correctAnswerIndex: -1, complexAnswerStr: null, inlineCorrectNumbers: [], allInlineNumbers: [] };
-            pushed = false;
-        }
-    };
-    
-    for (let i = 0; i < lines.length; i++) {
-        let line = lines[i];
-        
-        if (line === "") {
-            // Empty line means paragraph break. Safe flush if a test is fully read.
-            if (ct.options.length >= 2 || ct.allInlineNumbers.length >= 2) {
-                flushTest();
-            }
-            continue;
-        }
-        
-        const ansLineMatch = line.match(/^(?:javob|otvet|answer|жавоб|тўғри жавоб)[^\wа-я]*(.*)$/i);
-        if (ansLineMatch) {
-            let ansContent = ansLineMatch[1].trim().replace(/[\.;]+$/, '').trim();
-            if (ansContent.length === 1 && ansContent.match(/^[A-Ea-eА-Еа-еСс]$/)) {
-                let idx = -1;
-                const c = ansContent.toLowerCase();
-                if (c === 'a' || c === 'а') idx = 0;
-                else if (c === 'b' || c === 'б' || c === 'в') idx = 1; // Cyrillic В looks like B
-                else if (c === 'c' || c === 'с') idx = 2; // Cyrillic С looks like C
-                else if (c === 'd' || c === 'д') idx = 3;
-                else if (c === 'e' || c === 'е') idx = 4;
-                
-                if (idx !== -1) ct.correctAnswerIndex = idx;
-            } else if (ansContent.match(/^[\d\s,;]+$/) && (ansContent.includes(',') || ansContent.includes(';'))) {
-                const numbers = ansContent.match(/\d+/g);
-                if (numbers) ct.inlineCorrectNumbers.push(...numbers);
-            } else {
-                ct.complexAnswerStr = ansContent;
-            }
-            flushTest(); // Javob line always terminates a test
-            continue;
-        }
-        
-        const optMatch = line.match(/^([\+\*]?)\s*(?:[a-zA-Zа-яА-Я])\s*[\.\)\-\:\/\]]\s*(.*)$/);
-        const pmOptMatch = line.match(/^([\+\-])\s*(.*)$/);
-        const numOptMatch = line.match(/^([\+\*]?)\s*(\d+)\s*[\.\)\-\:\/\]]\s*(.*)$/);
-        
-        let isOption = !!(optMatch || pmOptMatch || numOptMatch);
-
-        let isNewQuestion = false;
-        const isQuestionMarker = line.match(/^\s*(?:\d+\s*[\.\)\-\:\/\]]|#)\s*/);
-        
-        if (isQuestionMarker) {
-            if (ct.options.length > 0) {
-                isNewQuestion = true;
-            } else if (ct.allInlineNumbers.length > 0) {
-                if (line.match(/^\s*#\s*/)) {
-                    isNewQuestion = true;
-                } else {
-                    const numMatch = line.match(/^\s*(\d+)\s*[\.\)\-\:\/\]]/);
-                    if (numMatch) {
-                        const num = parseInt(numMatch[1]);
-                        const expectedNextOption = parseInt(ct.allInlineNumbers[ct.allInlineNumbers.length - 1]) + 1;
-                        if (num !== expectedNextOption) {
-                            isNewQuestion = true;
-                        } else {
-                            let isNextLineOption1 = false;
-                            for (let j = i + 1; j < Math.min(i + 4, lines.length); j++) {
-                                if (lines[j].trim() === "") continue;
-                                if (lines[j].match(/^([\+\*]?)\s*1\s*[\.\)\-\:\/\]]\s*/)) {
-                                    isNextLineOption1 = true;
-                                }
-                                break;
-                            }
-                            if (isNextLineOption1) {
-                                isNewQuestion = true;
-                            }
-                        }
-                    }
-                }
-            } else {
-                const currentQNumMatch = line.match(/^\s*(\d+)\s*[\.\)\-\:\/\]]/);
-                if (currentQNumMatch) {
-                    const currentNum = parseInt(currentQNumMatch[1]);
-                    // If the line starts with a number > 1, it's a new question.
-                    // (Numbered options inside a question always start at 1).
-                    if (currentNum > 1) {
-                        isNewQuestion = true;
-                    }
-                }
-            }
-        } else if (ct.options.length >= 2 || ct.allInlineNumbers.length >= 2) {
-            if (isOption) {
-                // It IS an option. But is it a RESTART of the option sequence? (e.g. A) or 1) )
-                if (optMatch) {
-                    const letterMatch = line.match(/^[^\wа-яА-Я]*([a-zA-Zа-яА-Я])/);
-                    if (letterMatch) {
-                        const letterStr = letterMatch[1].toUpperCase();
-                        if (letterStr === 'A' || letterStr === 'А') isNewQuestion = true;
-                    }
-                } else if (numOptMatch) {
-                    const numMatchStart = line.match(/^[^\d]*(\d+)/);
-                    if (numMatchStart) {
-                        const num = parseInt(numMatchStart[1]);
-                        if (num === 1) isNewQuestion = true;
-                    }
-                }
-            }
-        }
-        
-        if (isNewQuestion) {
-            flushTest();
-        }
-        
-        if (ct.question === "" && ct.options.length === 0 && ct.allInlineNumbers.length === 0 && !isOption) {
-             const qNumMatch = line.match(/^\s*(\d+)\s*[\.\)\-\:\/\]]/);
-             if (qNumMatch) {
-                 lastQuestionNumber = parseInt(qNumMatch[1]);
-             }
-             ct.question = line.replace(/^\s*(?:\d+[\.\)]|#)\s*/, '');
-             continue;
-        }
-        
-        if (optMatch) {
-            const isCorrect = optMatch[1] === '+' || optMatch[1] === '*';
-            ct.options.push(optMatch[2]);
-            if (isCorrect) ct.correctAnswerIndex = ct.options.length - 1;
-        } else if (pmOptMatch) {
-            const isCorrect = pmOptMatch[1] === '+';
-            ct.options.push(pmOptMatch[2]);
-            if (isCorrect) ct.correctAnswerIndex = ct.options.length - 1;
-        } else if (numOptMatch) {
-            ct.question += "\n" + line.replace(/[\+\*]/g, '').trim();
-            const optNum = numOptMatch[2];
-            ct.allInlineNumbers.push(optNum);
-            if (numOptMatch[1] === '*' || numOptMatch[1] === '+' || line.includes('*') || (line.includes('+') && !line.includes(',+'))) {
-                ct.inlineCorrectNumbers.push(optNum);
-            }
-        } else {
-            if (ct.options.length === 0 && ct.allInlineNumbers.length === 0) {
-                ct.question += "\n" + line;
-            } else if (ct.options.length > 0) {
-                ct.options[ct.options.length - 1] += "\n" + line;
-            } else {
-                ct.question += "\n" + line;
-            }
-        }
-    }
-    
-    flushTest();
-    return tests;
-};
+// Hamma o'qituvchilarga ko'rinadigan umumiy baza (public/baza/baza5000.json)
+const SHARED_BASE_URL = '/baza/baza5000.json';
+const SHARED_BASE_VERSION = 1;
 
 const TeacherTests = ({ user, onLogout }) => {
     const { t, lang, theme } = useApp();
@@ -313,34 +44,70 @@ const TeacherTests = ({ user, onLogout }) => {
         }
     };
 
-    const fetchMyExams = async () => {
+    const [loadError, setLoadError] = useState('');
+    const [filter, setFilter] = useState('all'); // 'all' | 'shared' | 'mine'
+    const [search, setSearch] = useState('');
+    const [baseImport, setBaseImport] = useState(null); // { current, total } | { error } | null
+
+    const isMine = (exam) => !!user && (exam.teacherId === user.uid || (user.email && exam.teacherName === user.email));
+
+    // Umumiy baza Firestore'da yo'q bo'lsa — birinchi kirgan o'qituvchida avtomatik joylanadi
+    const ensureSharedBase = async (existingIds) => {
+        try {
+            const res = await fetch(SHARED_BASE_URL);
+            if (!res.ok) return false;
+            const base = await res.json();
+            const missing = base.parts.filter(p => !existingIds.has(p.id));
+            if (missing.length === 0) return false;
+            setBaseImport({ current: 0, total: missing.length });
+            for (let i = 0; i < missing.length; i++) {
+                const part = missing[i];
+                // Serverdan tekshiramiz: bor bo'lsa qayta yozmaymiz (ochiq/yopiq holati va cheklov saqlanadi)
+                const existing = await getDocFromServer(doc(db, 'exams', part.id));
+                if (existing.exists()) { setBaseImport({ current: i + 1, total: missing.length }); continue; }
+                await setDoc(doc(db, 'exams', part.id), {
+                    teacherId: 'shared',
+                    teacherName: 'Umumiy baza',
+                    title: part.title,
+                    createdAt: serverTimestamp(),
+                    data: { success: true, tests: part.tests },
+                    status: 'hidden',
+                    shared: true,
+                    baseVersion: SHARED_BASE_VERSION
+                });
+                setBaseImport({ current: i + 1, total: missing.length });
+            }
+            setBaseImport(null);
+            return true;
+        } catch (err) {
+            console.error('Shared base import error:', err);
+            setBaseImport({ error: err.code || err.message });
+            return false;
+        }
+    };
+
+    const fetchMyExams = async (allowImport = true) => {
         if (!user) return;
         setIsLoadingExams(true);
+        setLoadError('');
         try {
-            // UID bo'yicha qidirish (Google login yoki eski hisob)
-            const qByUid = query(collection(db, 'exams'), where("teacherId", "==", user.uid));
-            const snapByUid = await getDocs(qByUid);
-
-            // Email bo'yicha qidirish (email/parol bilan kirgan bo'lsa yoki nom bo'yicha)
-            const userEmail = user.email || '';
-            const qByEmail = query(collection(db, 'exams'), where("teacherName", "==", userEmail));
-            const snapByEmail = await getDocs(qByEmail);
-
-            // Birlashtirib, ID bo'yicha takrorlanmaslik
-            const examsMap = new Map();
-            snapByUid.forEach(docSnap => examsMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() }));
-            snapByEmail.forEach(docSnap => examsMap.set(docSnap.id, { id: docSnap.id, ...docSnap.data() }));
-
-            const examsData = Array.from(examsMap.values());
-            // Vaqt bo'yicha tartibla
+            // Barcha o'qituvchilarning testlari — hamma o'qituvchiga ko'rinadi
+            const snap = await getDocs(collection(db, 'exams'));
+            const examsData = [];
+            snap.forEach(docSnap => examsData.push({ id: docSnap.id, ...docSnap.data() }));
             examsData.sort((a, b) => {
-                const timeA = a.createdAt?.toMillis() || 0;
-                const timeB = b.createdAt?.toMillis() || 0;
-                return timeB - timeA;
+                if (!!a.shared !== !!b.shared) return a.shared ? 1 : -1; // o'qituvchilar testlari tepada
+                if (a.shared && b.shared) return a.id.localeCompare(b.id);
+                return (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0);
             });
             setMyExams(examsData);
+            if (allowImport) {
+                const imported = await ensureSharedBase(new Set(examsData.map(e => e.id)));
+                if (imported) return fetchMyExams(false);
+            }
         } catch (error) {
             console.error("Error fetching exams:", error);
+            setLoadError(error.code || error.message);
         } finally {
             setIsLoadingExams(false);
         }
@@ -362,12 +129,15 @@ const TeacherTests = ({ user, onLogout }) => {
         
         try {
             let testsArray = [];
+            let parseInfo = { skipped: 0, assumedA: 0 };
             const fileNameLower = file.name.toLowerCase();
 
             if (fileNameLower.endsWith(".docx") || fileNameLower.endsWith(".pdf") || fileNameLower.endsWith(".pptx")) {
                 const text = await extractTextFromFile(file);
                 setDebugText(text); // Save raw text for debugging
-                testsArray = parseDocumentTests(text);
+                const parsed = parseTestText(text, file.name.replace(/\.(docx|pdf|pptx)$/i, ''));
+                testsArray = parsed.tests.map(({ assumedA, topic, ...t }) => t);
+                parseInfo = { skipped: parsed.skipped, assumedA: parsed.assumedA };
             } else {
                 throw new Error("Faqat .docx, .pdf yoki .pptx fayllarni yuklashingiz mumkin.");
             }
@@ -396,6 +166,7 @@ const TeacherTests = ({ user, onLogout }) => {
                 const docRef = await addDoc(collection(db, 'exams'), {
                     teacherId: user?.uid || 'unknown',
                     teacherName: user?.displayName || user?.email || "O'qituvchi",
+                    teacherEmail: user?.email || '',
                     title: title,
                     createdAt: serverTimestamp(),
                     data: payload,
@@ -407,6 +178,8 @@ const TeacherTests = ({ user, onLogout }) => {
                     title: title,
                     link: link,
                     testsCount: chunk.length,
+                    skipped: i === chunks.length - 1 ? parseInfo.skipped : 0,
+                    assumedA: i === chunks.length - 1 ? parseInfo.assumedA : 0,
                     success: true
                 }]);
                 
@@ -414,7 +187,6 @@ const TeacherTests = ({ user, onLogout }) => {
                 setProgress({ current: i + 1, total: chunks.length });
             }
 
-            alert(lang === 'ru' ? `Успешно загружено ${successCount} тестов!` : `Muvaffaqiyatli ${successCount} ta test yuklandi!`);
             fetchMyExams(); // Refresh list after upload
             
         } catch (err) {
@@ -518,7 +290,7 @@ const TeacherTests = ({ user, onLogout }) => {
         exam.data?.tests?.forEach((t, idx) => {
             children.push(
                 new Paragraph({
-                    children: [new TextRun({ text: `${idx + 1}. ${t.question}`, bold: true })],
+                    children: `${idx + 1}. ${t.question}`.split('\n').map((line, li) => new TextRun({ text: line, bold: true, break: li > 0 ? 1 : 0 })),
                 })
             );
             t.options?.forEach((opt, oIdx) => {
@@ -532,10 +304,25 @@ const TeacherTests = ({ user, onLogout }) => {
             children.push(new Paragraph({ children: [new TextRun({ text: '' })] }));
         });
 
+        // Javoblar kaliti
+        const tests = exam.data?.tests || [];
+        if (tests.length) {
+            children.push(new Paragraph({ children: [new TextRun({ text: "Javoblar kaliti", bold: true, size: 28 })] }));
+            children.push(new Paragraph({ children: [new TextRun({ text: tests.map((t, i) => `${i + 1}-${String.fromCharCode(65 + (t.answer ?? 0))}`).join(',  ') })] }));
+        }
+
         const doc = new Document({ sections: [{ children }] });
         const blob = await Packer.toBlob(doc);
         saveAs(blob, `${exam.title || 'test'}.docx`);
     };
+
+    const searchLower = search.trim().toLowerCase();
+    const visibleExams = myExams.filter(exam => {
+        if (filter === 'shared' && !exam.shared) return false;
+        if (filter === 'mine' && !isMine(exam)) return false;
+        if (searchLower && !`${exam.title || ''} ${exam.teacherName || ''}`.toLowerCase().includes(searchLower)) return false;
+        return true;
+    });
 
     return (
         <DashboardLayout role="teacher" user={user} onLogout={onLogout}>
@@ -601,7 +388,11 @@ const TeacherTests = ({ user, onLogout }) => {
                                             {res.success ? <><i className="fa-solid fa-check-circle mr-2"></i> {res.title}</> : <><i className="fa-solid fa-triangle-exclamation mr-2"></i> { { ru: 'Ошибка', uz: 'Xatolik', en: 'Error' }[lang] || 'Xatolik' }</>}
                                         </p>
                                         {res.success ? (
-                                            <p className="text-xs text-slate-400 mt-1">{res.testsCount} { { ru: 'тестов размещено', uz: 'ta test joylandi', en: 'tests placed' }[lang] || 'ta test joylandi' }</p>
+                                            <div className="text-xs text-slate-400 mt-1 space-y-0.5">
+                                                <p>{res.testsCount} { { ru: 'тестов размещено (закрыт — откройте для студентов)', uz: "ta test joylandi (Yopiq holatda — talabalar uchun \"Ochiq\" qiling)", en: 'tests placed (hidden — open it for students)' }[lang] || 'ta test joylandi' }</p>
+                                                {res.skipped > 0 && <p className="text-amber-400">{res.skipped} { { ru: 'блоков не распознано и пропущено', uz: "ta blok tushunilmadi va o'tkazib yuborildi", en: 'blocks could not be read and were skipped' }[lang] }</p>}
+                                                {res.assumedA > 0 && <p className="text-amber-400">{res.assumedA} { { ru: 'вопросов без отметки — правильным считается вариант A', uz: "ta savolda javob belgisi yo'q — A varianti to'g'ri deb olindi", en: 'questions had no answer mark — option A taken as correct' }[lang] }</p>}
+                                            </div>
                                         ) : (
                                             <p className="text-xs text-rose-300 mt-1">{res.error}</p>
                                         )}
@@ -614,7 +405,7 @@ const TeacherTests = ({ user, onLogout }) => {
                                 </div>
                             ))}
                             
-                            {debugText && (
+                            {debugText && uploadResults.some(r => !r.success) && (
                                 <button 
                                     onClick={handleDownloadDebug}
                                     className="w-full mt-4 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 border border-amber-500/30 rounded-xl py-3 px-4 font-semibold transition-all flex items-center justify-center gap-2"
@@ -627,33 +418,80 @@ const TeacherTests = ({ user, onLogout }) => {
                     )}
                 </div>
 
-                {/* MENING TESTLARIM BO'LIMI */}
+                {/* BARCHA TESTLAR (hamma o'qituvchilarga umumiy) */}
                 <div className="bg-slate-900 rounded-2xl p-6 md:p-8 border border-slate-700 shadow-xl mb-8">
-                    <h3 className="text-lg font-bold text-white mb-6 border-b border-slate-800 pb-4">
-                        <i className="fa-solid fa-folder-open text-blue-500 mr-2"></i> 
-                        { { ru: 'Мои тесты', uz: 'Mening Testlarim', en: 'My Tests' }[lang] || 'Mening Testlarim' }
-                    </h3>
+                    <div className="mb-5 border-b border-slate-800 pb-4">
+                        <h3 className="text-lg font-bold text-white">
+                            <i className="fa-solid fa-folder-open text-blue-500 mr-2"></i>
+                            { { ru: 'Все тесты (общие для преподавателей)', uz: "Barcha testlar (hamma o'qituvchilarga umumiy)", en: 'All tests (shared by teachers)' }[lang] || "Barcha testlar" }
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-1">
+                            { { ru: 'Здесь видны общая база и тесты всех преподавателей. Удалять и переименовывать может только автор.', uz: "Bu yerda umumiy baza va barcha o'qituvchilar yuklagan testlar ko'rinadi. O'chirish va nomini o'zgartirish faqat muallifga ruxsat.", en: 'Shows the shared base and tests uploaded by every teacher. Only the author can delete or rename.' }[lang] }
+                        </p>
+                    </div>
+
+                    {baseImport && !baseImport.error && (
+                        <div className="mb-4 p-4 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 text-sm">
+                            <i className="fa-solid fa-circle-notch fa-spin mr-2"></i>
+                            { { ru: 'Общая база загружается на платформу', uz: 'Umumiy baza platformaga joylanmoqda', en: 'Uploading the shared base' }[lang] }: {baseImport.current}/{baseImport.total}
+                        </div>
+                    )}
+                    {baseImport?.error && (
+                        <div className="mb-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
+                            <i className="fa-solid fa-triangle-exclamation mr-2"></i>
+                            { { ru: 'Не удалось загрузить общую базу: ', uz: 'Umumiy bazani joylab bo\'lmadi: ', en: 'Could not upload the shared base: ' }[lang] }{baseImport.error}
+                            <button onClick={() => fetchMyExams(true)} className="ml-3 underline font-bold">{ { ru: 'Повторить', uz: 'Qayta urinish', en: 'Retry' }[lang] }</button>
+                        </div>
+                    )}
+                    {loadError && (
+                        <div className="mb-4 p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-sm">
+                            <i className="fa-solid fa-triangle-exclamation mr-2"></i>
+                            { { ru: 'Не удалось загрузить тесты: ', uz: "Testlarni yuklab bo'lmadi: ", en: 'Could not load tests: ' }[lang] }{loadError}
+                        </div>
+                    )}
+
+                    <div className="flex flex-col sm:flex-row gap-3 mb-5">
+                        <div className="flex gap-1 p-1 bg-slate-800 rounded-xl border border-slate-700">
+                            {[
+                                ['all', { ru: 'Все', uz: 'Hammasi', en: 'All' }],
+                                ['shared', { ru: 'Общая база', uz: 'Umumiy baza', en: 'Shared base' }],
+                                ['mine', { ru: 'Мои', uz: 'Meniki', en: 'Mine' }],
+                            ].map(([key, label]) => (
+                                <button key={key} onClick={() => setFilter(key)} className={`px-3 py-2 rounded-lg text-xs font-bold transition-all ${filter === key ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}>
+                                    {label[lang] || label.uz}
+                                </button>
+                            ))}
+                        </div>
+                        <input
+                            value={search}
+                            onChange={e => setSearch(e.target.value)}
+                            placeholder={ { ru: 'Поиск по названию или автору...', uz: "Nomi yoki muallif bo'yicha qidirish...", en: 'Search by title or author...' }[lang] }
+                            className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-4 py-2 text-white text-sm placeholder-slate-600 focus:outline-none focus:border-blue-500"
+                        />
+                    </div>
                     
                     {isLoadingExams ? (
                         <div className="flex flex-col items-center py-10">
                             <i className="fa-solid fa-circle-notch fa-spin text-3xl text-slate-500 mb-3"></i>
                             <p className="text-slate-400 text-sm">{ { ru: 'Загрузка тестов...', uz: 'Testlar yuklanmoqda...', en: 'Loading tests...' }[lang] || 'Testlar yuklanmoqda...' }</p>
                         </div>
-                    ) : myExams.length === 0 ? (
+                    ) : visibleExams.length === 0 ? (
                         <div className="text-center py-10 bg-slate-800/50 rounded-xl border border-slate-700/50">
                             <i className="fa-regular fa-folder-open text-4xl text-slate-600 mb-3 block"></i>
                             <p className="text-slate-400 text-sm">{ { ru: 'Тесты еще не загружены.', uz: 'Hali hech qanday test yuklanmagan.', en: 'No tests uploaded yet.' }[lang] || 'Hali hech qanday test yuklanmagan.' }</p>
                         </div>
                     ) : (
                         <div className="grid grid-cols-1 gap-4">
-                            {myExams.map((exam) => (
+                            {visibleExams.map((exam) => (
                                 <div key={exam.id} className="bg-slate-800 border border-slate-700 hover:border-slate-500 transition-all p-4 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4 group">
                                     <div className="flex-1">
                                         <div className="flex items-center gap-2 mb-1">
                                             <h4 className="font-bold text-white text-base">{exam.title}</h4>
+                                            {isMine(exam) && !exam.shared && (
                                             <button onClick={() => handleEditTitle(exam.id, exam.title)} className="text-slate-500 hover:text-blue-400 text-xs px-2" title={ { ru: 'Изменить имя', uz: 'Nomini o\'zgartirish', en: 'Change name' }[lang] || 'Nomini o\'zgartirish' }>
                                                 <i className="fa-solid fa-pen"></i>
                                             </button>
+                                            )}
                                             <button
                                               onClick={() => downloadTestAsWord(exam)}
                                               className="px-3 py-1.5 bg-indigo-500/10 text-indigo-400 hover:bg-indigo-500 hover:text-white rounded-lg text-xs font-bold border border-indigo-500/30 transition-all"
@@ -665,6 +503,10 @@ const TeacherTests = ({ user, onLogout }) => {
                                         <div className="flex items-center gap-4 text-xs text-slate-400">
                                             <span><i className="fa-solid fa-calendar-alt mr-1"></i> {exam.createdAt ? new Date(exam.createdAt.toMillis()).toLocaleDateString() : ({ ru: 'Новый', uz: 'Yangi', en: 'New' }[lang] || 'Yangi')}</span>
                                             <span><i className="fa-solid fa-list-check mr-1"></i> {exam.data?.tests?.length || 0} { { ru: 'вопросов', uz: 'ta savol', en: 'questions' }[lang] || 'ta savol' }</span>
+                                            <span className={exam.shared ? 'text-indigo-400 font-bold' : (isMine(exam) ? 'text-emerald-400' : '')}>
+                                                <i className={`fa-solid ${exam.shared ? 'fa-database' : 'fa-user'} mr-1`}></i>
+                                                {exam.shared ? ({ ru: 'Общая база', uz: 'Umumiy baza', en: 'Shared base' }[lang]) : isMine(exam) ? ({ ru: 'Вы', uz: 'Siz', en: 'You' }[lang]) : (exam.teacherName || "O'qituvchi")}
+                                            </span>
                                         </div>
                                     </div>
                                     
@@ -707,12 +549,14 @@ const TeacherTests = ({ user, onLogout }) => {
                                         >
                                             <i className="fa-solid fa-link mr-1"></i> { { ru: 'Получить ссылку', uz: 'Link olish', en: 'Get link' }[lang] || 'Link olish' }
                                         </button>
+                                        {isMine(exam) && !exam.shared && (
                                         <button 
                                             onClick={() => handleDeleteExam(exam.id, exam.title)}
                                             className="px-3 py-1.5 bg-rose-500/10 text-rose-400 hover:bg-rose-500 hover:text-white rounded-lg text-xs font-bold border border-rose-500/30 transition-all"
                                         >
                                             <i className="fa-solid fa-trash"></i>
                                         </button>
+                                        )}
                                     </div>
                                 </div>
                             ))}
@@ -722,7 +566,7 @@ const TeacherTests = ({ user, onLogout }) => {
             </div>
 
             {/* Test Preview Modal */}
-            {selectedExam && (
+            {selectedExam && createPortal(
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-[fadeIn_0.2s_ease-out]">
                     <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
                         <div className="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-800/50">
@@ -738,7 +582,7 @@ const TeacherTests = ({ user, onLogout }) => {
                                 <div className="space-y-6">
                                     {selectedExam.data.tests.map((test, i) => (
                                         <div key={i} className="bg-slate-800 p-5 rounded-xl border border-slate-700">
-                                            <p className="text-white font-bold mb-3">{i + 1}. {test.question}</p>
+                                            <p className="text-white font-bold mb-3 whitespace-pre-line">{i + 1}. {test.question}</p>
                                             <div className="space-y-2">
                                                 {test.options.map((opt, j) => (
                                                     <div key={j} className={`p-2 rounded-lg text-sm border ${j === test.answer ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 font-bold' : 'bg-slate-900 border-slate-700 text-slate-400'}`}>
@@ -753,11 +597,12 @@ const TeacherTests = ({ user, onLogout }) => {
                             )}
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
 
             {/* Exam Results Modal */}
-            {showResultsExam && (
+            {showResultsExam && createPortal(
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-[fadeIn_0.2s_ease-out]">
                     <div className="bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
                         <div className="p-5 border-b border-slate-800 flex justify-between items-center bg-slate-800/50">
@@ -802,7 +647,8 @@ const TeacherTests = ({ user, onLogout }) => {
                             )}
                         </div>
                     </div>
-                </div>
+                </div>,
+                document.body
             )}
         </DashboardLayout>
     );

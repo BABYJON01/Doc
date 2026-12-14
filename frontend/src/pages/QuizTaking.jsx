@@ -307,7 +307,7 @@ const QuizTaking = ({ onFinish, user }) => {
                 </div>
 
                 <div className="max-w-2xl mx-auto space-y-4">
-                    <h3 className="text-lg sm:text-xl font-bold text-white leading-relaxed">{currentQ.question}</h3>
+                    <h3 className="text-lg sm:text-xl font-bold text-white leading-relaxed whitespace-pre-line">{currentQ.question}</h3>
                     
                     {currentQ.image && (
                         <div className="w-full bg-slate-100 rounded-xl overflow-hidden flex justify-center">
