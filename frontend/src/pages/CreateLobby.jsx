@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import DashboardLayout from '../components/DashboardLayout';
 import LiveRoom from './LiveRoom';
-import { generateMedicalContent } from '../services/aiService';
+import { generateMedicalContent, buildLocalExam } from '../services/aiService';
 
 // 8 ta mavzu — uchala tilda
 const TOPICS = {
@@ -124,6 +124,16 @@ const CreateLobby = ({ user, onLogout }) => {
         } finally {
             setIsGenerating(false);
         }
+    };
+
+    // ── AI ishlamasa: tayyor bazadan to'ldirish ─────────────
+    const handleUseLocalExam = () => {
+        const local = buildLocalExam();
+        setAiError('');
+        setSelectedTopic(null);
+        setTests(local.tests.slice(0, 20));
+        setXrays(local.xrays.slice(0, 2).map(x => ({ image: x.image || null, question: x.question, options: x.options.slice(0, 4), answer: x.answer < 4 ? x.answer : 0 })));
+        setStep(2);
     };
 
     // ── Word fayldan testlarni o'qish ─────────────────────────
@@ -332,7 +342,12 @@ const CreateLobby = ({ user, onLogout }) => {
                                         {aiError && (
                                             <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-xl text-rose-400 text-sm flex items-start gap-2 mt-4">
                                                 <i className="fa-solid fa-triangle-exclamation mt-0.5 shrink-0"></i>
-                                                <span>{aiError}</span>
+                                                <div className="flex-1">
+                                                    <span>{aiError}</span>
+                                                    <button onClick={handleUseLocalExam} className="mt-3 block px-3 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-xs text-white font-bold">
+                                                        <i className="fa-solid fa-database mr-1"></i>{lang === 'uz' ? 'Tayyor bazadan foydalanish' : lang === 'ru' ? 'Использовать готовую базу' : 'Use ready database'}
+                                                    </button>
+                                                </div>
                                             </div>
                                         )}
                                     </>
